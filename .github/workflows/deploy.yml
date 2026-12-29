@@ -163,7 +163,17 @@ jobs:
           member/node_modules/.bin/wrangler deploy --config member/wrangler.toml
       - name: Verify the public canonical release after approved publication
         id: verify
-        run: node scripts/verify-participation.mjs --live --full --require-current-delivery --report operational-artifacts/public-after.json
+        run: |
+          for attempt in 1 2 3; do
+            if node scripts/verify-participation.mjs --live --full --require-current-delivery --report operational-artifacts/public-after.json; then
+              break
+            fi
+            cp operational-artifacts/public-after.json "operational-artifacts/public-after-attempt-$attempt.json"
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
       - name: Record the deployed Worker versions and recheck D1
         id: record
         env:
