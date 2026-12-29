@@ -54,6 +54,8 @@ function wranglerJson(wrangler, database, sql, cwd) {
     database,
     "--remote",
     "--json",
+    "--config",
+    join(cwd, ".atlas-publisher", "wrangler.toml"),
     "--command",
     sql,
   ], { cwd });

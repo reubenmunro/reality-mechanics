@@ -310,6 +310,8 @@ class CanonicalTranslation
       {
         "id" => id,
         "title" => entry.fetch("title"),
+        "aliases" => entry.fetch("aliases", []),
+        "sourcePath" => entry.fetch("sourcePath"),
         "order" => entry["order"],
         "register" => entry["register"],
         "kind" => entry.fetch("kind"),
@@ -559,12 +561,19 @@ class CanonicalTranslation
     entry_index = graph.fetch("entries").to_h do |id, entry|
       [id, {
         "title" => entry.fetch("title"),
+        "aliases" => entry.fetch("aliases", []),
         "sourcePath" => entry.fetch("sourcePath"),
         "determination" => entry.fetch("determination"),
         "order" => entry["order"],
         "register" => entry["register"],
       }.compact]
     end
+    applied_reads = graph.fetch("entries").map do |id, entry|
+      next unless entry.fetch("sourcePath").include?("/Applied Reads/")
+      { "id" => id, "title" => entry.fetch("title"), "sourcePath" => entry.fetch("sourcePath"),
+        "opening" => entry.dig("content", "lead").to_s.split("\n\n").first.to_s,
+        "determination" => entry.fetch("determination") }
+    end.compact
     <<~JS
       // Generated from the canonical Atlas. Delete and regenerate; do not edit.
       export const CANONICAL_SOURCE_HASH = #{compact_json(graph.fetch("sourceHash"))};
@@ -578,6 +587,7 @@ class CanonicalTranslation
       export const AI_ENTRY_PROTOCOL = Object.freeze(PROTOCOLS["ai-entry"] || []);
       export const CANONICAL_ENTRY_IDS = Object.freeze(#{compact_json(graph.fetch("entries").keys)});
       export const CANONICAL_ENTRY_INDEX = Object.freeze(#{compact_json(entry_index)});
+      export const PUBLIC_APPLIED_READS = Object.freeze(#{compact_json(applied_reads)});
       export const PUBLIC_THEORY_ENTRY = Object.freeze(#{compact_json(theory.values.first)});
     JS
   end

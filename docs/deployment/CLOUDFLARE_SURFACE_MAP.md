@@ -6,18 +6,24 @@ Operational deployment map only. Surface meaning remains in the Atlas; this file
 
 | Service | Domain / route | Worker source | Atlas participation |
 |---|---|---|---|
-| Observatory | `realitymechanics.nz`, `/field` | `.atlas-publisher/` | Generated D1 and generated schema module |
+| Home and Atlas reader | `/`, `/atlas`, `/atlas/:id` | `.atlas-publisher/` | Generated records; complete deep-entry HTML plus progressive interaction |
+| Observatory | `/field` | `.atlas-publisher/` | Generated D1 and schema; optional visual history can be absent |
+| Applied reads | `/examples` | `.atlas-publisher/` | Generated collection of existing canonical applied reads; no new edges |
+| Public writing | `/writing`, `/api/writing` | Existing Main Worker | Non-canonical Substack metadata; bounded Cache API fallback |
+| Participation and feedback | `/participate`, `/mcp`, `/feedback` | Existing Main Worker | Access guidance and participant-submitted feedback drafts |
+| Oracle availability | `/oracle` | Existing Main Worker | No answer service configured; direct Atlas discovery remains available |
 | Public Theory | `/theory` | `.atlas-publisher/` | Generated canonical Theory entry |
 | Proof | `/proof`, `/submission` | `.atlas-publisher/` | Generated canonical result links plus maintained evidence |
 | Calculus | `/calculus` | `.atlas-publisher/` | Generated baseline plus non-canonical evidence |
-| AI participation | `/ai/current/*` | Main Worker static assets | Generated index and 493 entry records |
+| AI participation | `/ai/current/*` | Main Worker static assets | Generated index and complete entry records; count comes from manifest |
 | Search | `/participation/search-index.json` | Main Worker static assets | Generated Canonical Graph projection |
+| Reader program | `/participation/atlas-reader.js` | Main Worker static assets | Generated maintained client code, included in release identity |
 | Release manifest | `/manifest.json` | Main Worker static assets | Generated release and parity identity |
 | Source-format documentation | `/participation/atlas-source-format.md` | Main Worker static assets | Generated from Common Term Structure |
 | Pulse | `calibration.realitymechanics.nz` | `member/` | Calibration only; not a Translation input |
 | MCP | `mcp.realitymechanics.nz/mcp` | `reality-mechanics-mcp/` | Generated protocol and D1 read model |
 
-Cloudflare Pages has no surviving participation role. During RC-001B cutover, `atlas.realitymechanics.nz` and `theory.realitymechanics.nz` become Main Worker redirect routes. The two default `pages.dev` hostnames become account-level Bulk Redirect sources. Pages projects are deleted only after complete parity and redirect verification.
+Cloudflare Pages has no assigned participation role. Preserve the existing legacy redirects. Do not reactivate a retired service, recreate a Pages project or perform external deletion as routine participation maintenance.
 
 ## D1
 
@@ -29,7 +35,9 @@ Cloudflare Pages has no surviving participation role. During RC-001B cutover, `a
 
 ## Build and Deploy
 
-Atlas, publisher, or MCP changes trigger the relevant CI build. Field and MCP jobs run Canonical Translation and public bundle packaging before tests or deployment. Main Worker Static Assets publish the generated bundle in the same deployment as Worker code.
+Atlas, publisher, shared participation code or MCP changes trigger validation. Translation and packaging run before tests. Pushes and pull requests do not deploy. Manual publication requires the exact reviewed commit, successful checks and the configured production review gate. Main Worker Static Assets publish the generated bundle in the same approved deployment as Worker code.
+
+The read-only health schedule compares the maintained source, public exports and MCP. It never writes D1, commits, publishes or amends the Atlas. See [participation operations](../operations/PARTICIPATION.md) for cache behaviour, maintenance, approval prerequisites and rollback.
 
 Production Workers use their custom domains and set `workers_dev = false`; no repository workflow depends on a `workers.dev` alias.
 
@@ -40,9 +48,9 @@ Every Atlas-bearing Main or MCP response exposes `X-RM-Canonical-Source-Hash` an
 1. Read `atlas_metadata.source_hash` from production D1.
 2. Confirm it equals the release Canonical Graph source hash.
 3. Call MCP `get_manifest` and require `parity: true`.
-4. Call MCP `get_ai_entry_protocol` and verify the three ordered members.
-5. Read `/api/field/states` and verify the same source hash and 493 entries.
+4. Call MCP `begin_atlas_session` and verify the generated protocol's ordered members.
+5. Read `/api/field/states` and verify the same source hash and complete manifest entry count.
 6. Read `/theory` and verify its displayed source hash and determination.
 7. Read `/manifest.json` and verify the Canonical Graph, Translation, output, and expected D1 dataset hashes.
-8. Read all four generated route classes and verify matching identity headers.
-9. Verify the prepared legacy redirect map in `RC-001B_LEGACY_REDIRECTS.json` before deleting either Pages project.
+8. Run `node scripts/verify-participation.mjs --live --full --require-current-delivery` and retain the report.
+9. Check reader Back/Forward, entry availability without JavaScript, a focused field selection, writing fallback, Oracle availability and existing legacy redirects. No retired-service action is required.

@@ -292,7 +292,7 @@ test("D-021.4 hash deep-link still enters focused observation", () => {
   assert.match(html, /homeMode = false/);
   assert.match(html, /observeTerm\(explicitTermId,/);
   assert.match(html, /revealTermSheetForSelection\(explicitTermId\)/);
-  assert.match(html, /replaceFieldLocation\(explicitTermId\)/);
+  assert.match(html, /replaceFieldLocation\(explicitTermId, true\)/);
 });
 
 test("D-021.4 endpointOnly path is confined to focused condensation draw", () => {
@@ -395,8 +395,8 @@ test("/atlas serves the generated public Atlas", async () => {
   const html = await res.text();
   assert.equal(res.status, 200);
   assert.match(html, /Read and traverse the canonical Reality Mechanics Atlas/);
-  assert.match(html, /participation\/search-index\.json/);
-  assert.match(html, /ai\/current\/entries/);
+  assert.match(html, /participation\/atlas-reader\.js\?v=/);
+  assert.match(html, /Complete canonical text|Choose an entry to read its canonical text/);
 });
 
 test("/member is a compatibility doorway to Calibration", async () => {
@@ -649,7 +649,7 @@ test("Stage 2 separates generated structure from maintained Calculus evidence", 
 test("R-004 Observatory first impression: readiness before API and sheet closed on neutral open", () => {
   const html = fieldPage();
   assert.match(html, /Reading field…/);
-  assert.match(html, /requestAnimationFrame\(loop\);\s*bootstrap\(\)/);
+  assert.match(html, /requestFieldFrame\(\);\s*bootstrap\(\)\.then\(requestFieldFrame\)/);
   assert.match(html, /classList\.remove\('sheet-open'\)/);
   assert.doesNotMatch(html, /renderNeutralSheet\(\);\s*openTermSheet\(\);\s*if \(mechanicsEnabled\)/);
   assert.match(html, /Field unavailable/);

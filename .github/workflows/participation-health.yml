@@ -1,0 +1,33 @@
+name: Read-only participation health
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 18 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - name: Regenerate local comparison data
+        run: npm --prefix .atlas-publisher run translate
+      - name: Compare the public website, exports and MCP
+        run: node scripts/verify-participation.mjs --live --full --check-surfaces --require-writing --report participation-health.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: read-only-participation-health
+          path: participation-health.json
+          retention-days: 14
+      # No commits, D1 writes, publication or deployment belong in this workflow.
