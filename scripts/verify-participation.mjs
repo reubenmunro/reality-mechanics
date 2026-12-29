@@ -215,7 +215,22 @@ try {
       const response = await fetch(origin + path, {
         signal: AbortSignal.timeout(15000),
       });
-      assert.equal(response.status, 200, path);
+      if (response.status !== 200) {
+        const error = new Error(path + " returned HTTP " + response.status);
+        error.publicResponse = {
+          path,
+          status: response.status,
+          finalUrl: response.url,
+          headers: Object.fromEntries(
+            [...response.headers].filter(([key]) =>
+              key.startsWith("x-rm-") ||
+              ["cf-ray", "cf-cache-status", "age", "content-type", "location"].includes(key),
+            ),
+          ),
+          bodyExcerpt: (await response.text()).slice(0, 400),
+        };
+        throw error;
+      }
       return response.json();
     };
     const liveManifest = await get("/manifest.json"),
@@ -476,6 +491,7 @@ try {
 } catch (error) {
   report.result = "failed";
   report.failure = { stage, message: error.message };
+  if (error.publicResponse) report.failure.response = error.publicResponse;
   saveReport();
   console.error(error);
   process.exitCode = 1;
