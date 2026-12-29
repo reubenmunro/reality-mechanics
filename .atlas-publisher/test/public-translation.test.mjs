@@ -34,14 +34,18 @@ function filesUnder(root) {
 
 function treeHash(roots) {
   const hash = createHash("sha256");
+  const files = {};
   for (const root of roots) {
     for (const path of filesUnder(root)) {
-      hash.update(`${root.slice(repoRoot.length + 1)}/${path}\0`);
-      hash.update(readFileSync(join(root, path)));
+      const name = `${root.slice(repoRoot.length + 1)}/${path}`;
+      const bytes = readFileSync(join(root, path));
+      files[name] = createHash("sha256").update(bytes).digest("hex");
+      hash.update(`${name}\0`);
+      hash.update(bytes);
       hash.update("\0");
     }
   }
-  return hash.digest("hex");
+  return { aggregateHash: hash.digest("hex"), files };
 }
 
 function mime(pathname) {
@@ -286,9 +290,9 @@ test("D1 sync, direct Translation, and repeated orchestration are byte-identical
 
   const direct = spawnSync("npm", ["run", "translate"], { cwd: publisherRoot, encoding: "utf8" });
   assert.equal(direct.status, 0, direct.stderr);
-  assert.equal(treeHash(roots), syncHash);
+  assert.deepEqual(treeHash(roots), syncHash);
 
   const secondSync = spawnSync(process.execPath, syncArgs, { cwd: repoRoot, encoding: "utf8" });
   assert.equal(secondSync.status, 0, secondSync.stderr);
-  assert.equal(treeHash(roots), syncHash);
+  assert.deepEqual(treeHash(roots), syncHash);
 });

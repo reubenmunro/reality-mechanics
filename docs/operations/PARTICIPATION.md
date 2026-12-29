@@ -61,7 +61,7 @@ Search questions can appear in browser URLs and ordinary hosting request logs. N
 
 ## Validation
 
-Use Node 22.13+ (or the existing newer local Node), Ruby and `sqlite3`. Tests need no Cloudflare credentials or installed Wrangler:
+Use Node 22.19+ (or the existing newer local Node), Ruby and `sqlite3`. Tests need no Cloudflare credentials or installed Wrangler:
 
 ```sh
 npm --prefix .atlas-publisher test
@@ -112,6 +112,8 @@ Before any approved publication, record both current Worker deployment/version I
 
 The manual workflow now runs `scripts/verify-operations.mjs` using the existing repository deployment credentials. A validation-only dispatch (`deploy: false`) performs this read-only operational preflight without publication. It checks all five remote canonical D1 datasets against generated rows, `quick_check`, the live source/graph identity, and retrievability of the current 100% versions of all three existing Workers. Split traffic or missing versions stop the operation for review. The publication job repeats this capture immediately before publishing and uploads the rollback record before any deployment.
 
+The CI token needs D1 Read for the account that owns the configured `atlas-d1`, alongside its existing Worker deployment/version permissions. The operational queries use read access only. An authorization failure stops publication; do not remove the D1 parity check to work around an expired or underscoped credential. Keep credential values in the existing repository secrets, never in source, reports or issue text.
+
 If a Worker publication or the subsequent canonical/surface checks fail, the workflow attempts to restore every recorded pre-publication Worker version, verifies the active version IDs, and rechecks canonical access. It never restores or writes D1. Failed recovery remains a failed workflow and requires intervention. An interrupted runner may not execute recovery; use the already uploaded `immediate-rollback` artefact and the same pinned toolchain:
 
 ```sh
@@ -123,4 +125,4 @@ Capture and recovery reports contain deployment metadata, not credentials. Keep 
 
 For a delivery rollback, restore the recorded Main and MCP versions together, or revert the reviewed delivery commit, regenerate and publish the resulting reviewed rollback commit. This change needs no canonical or D1 data rollback. Validate source/translation parity and the entry/export smoke checks after restoration. If a future release also changed D1, its separately approved recovery plan must cover that read model.
 
-Maintenance remains with the responsible participants: review health failures, test discovery with new language and disciplines, inspect feed-format changes, review dependency/compatibility-date updates, and approve publication. The current compatibility dates and locked toolchain were retained; no paid plan, retired service or model dependency was enabled. Hosting/CI quotas, traffic cost and reviewer configuration remain account-specific and require authenticated operational review.
+Maintenance remains with the responsible participants: review health failures, test discovery with new language and disciplines, inspect feed-format changes, review dependency/compatibility-date updates, and approve publication. The current compatibility dates were retained. The existing deployment toolchain is pinned to Wrangler 4.177.0 to address the earlier tooling audit findings; this adds no runtime dependency, paid plan, retired service or model dependency. Hosting/CI quotas, traffic cost and reviewer configuration remain account-specific and require authenticated operational review.
