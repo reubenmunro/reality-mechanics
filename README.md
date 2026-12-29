@@ -4,7 +4,7 @@ Reality Mechanics observes structural relations already carried in reality and k
 
 ## Authority
 
-The 493 entries under [`Reality_Mechanics/`](Reality_Mechanics/) are the sole maintained structural authority. Calibration and every software or public representation are non-canonical participation.
+The entries under [`Reality_Mechanics/`](Reality_Mechanics/) are the sole maintained structural authority. Calibration and every software or public representation are non-canonical participation. The generated manifest supplies the current entry count and source identity.
 
 ```text
 Reality
@@ -47,7 +47,10 @@ The `--apply` flag is an explicit production write and is not part of normal bui
 - **Proof:** generated canonical result links plus maintained evidence and review records.
 - **Calculus:** generated comparison baseline plus maintained, explicitly non-canonical derivation evidence.
 - **MCP / AI:** generated schema, protocol, entry structure, determinations, and D1 read model; read-only transport.
-- **Generated web bundle:** `/ai/current/*`, `/participation/search-index.json`, `/manifest.json`, and `/participation/atlas-source-format.md` are release-bound Main Worker assets.
+- **Generated web bundle:** `/ai/current/*`, `/participation/search-index.json`, `/participation/atlas-reader.js`, `/manifest.json`, and `/participation/atlas-source-format.md` are release-bound Main Worker assets. Browser code is generated before Worker bundling and included in the translation identity.
+- **Public writing:** `/writing` and `/api/writing` read the original Substack RSS feed. Metadata is non-canonical, automatically refreshed and linked to its original publication. No articles are imported into the Atlas.
+- **Examples:** `/examples` projects existing canonical applied reads; the collection declares no additional relations.
+- **Participation:** `/participate` and `/mcp` expose machine access and exports; `/feedback` prepares an opt-in report without submitting it; `/oracle` states that no answer service is configured on this website.
 - **Pulse / Calibration:** participant investigation; never a structural input to Translation.
 
 ## Tests
@@ -60,6 +63,10 @@ npm --prefix member test
 
 The publisher suite includes invalid-target rejection, clean D1 reconstruction, surface parity, and two byte-identical disposable rebuilds.
 
+`npm --prefix .atlas-publisher run verify:participation` checks every generated entry and declaration against the local read-only Workers. `npm --prefix .atlas-publisher run preview` starts a local-only preview using a disposable in-memory database. See [participation operations](docs/operations/PARTICIPATION.md) for failure recovery, public checks and maintenance.
+
 ## Deployment
 
 Deployment is separate from Translation. See [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) and [`docs/deployment/CLOUDFLARE_SURFACE_MAP.md`](docs/deployment/CLOUDFLARE_SURFACE_MAP.md). The Main Worker deploys code and generated assets as one unit. No Translation command deploys, pushes, tags, or writes remote D1 unless explicitly invoked with the production action.
+
+Pushes and pull requests run validation only. Publication requires an explicit manual dispatch, the exact reviewed commit SHA, successful checks and the `production` environment gate. Configure responsible reviewers before enabling publication. The health schedule is read-only and never publishes or amends canonical content.

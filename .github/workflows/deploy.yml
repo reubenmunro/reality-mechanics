@@ -1,7 +1,17 @@
-name: Deploy Reality Mechanics
+name: Validate and review Reality Mechanics
 
 on:
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: Publish the reviewed commit after validation and environment approval
+        type: boolean
+        required: true
+        default: false
+      reviewed_commit:
+        description: Full commit SHA reviewed by the responsible participant (required to publish)
+        type: string
+        required: false
   pull_request:
     branches: [main]
     paths:
@@ -9,8 +19,10 @@ on:
       - "Reality_Mechanics/**"
       - "member/**"
       - "reality-mechanics-mcp/**"
+      - "participation-*.mjs"
+      - "scripts/**"
       - "field-maturity.mjs"
-      - ".github/workflows/deploy.yml"
+      - ".github/workflows/**"
   push:
     branches: [main]
     paths:
@@ -18,36 +30,21 @@ on:
       - "Reality_Mechanics/**"
       - "member/**"
       - "reality-mechanics-mcp/**"
+      - "participation-*.mjs"
+      - "scripts/**"
       - "field-maturity.mjs"
-      - ".github/workflows/deploy.yml"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+env:
+  WRANGLER_SEND_METRICS: "false"
 
 jobs:
-  cloudflare-secrets:
-    name: Cloudflare secrets
-    runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
-    steps:
-      - name: Check deploy secrets
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          missing=0
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "::error title=Missing repository secret::Add CLOUDFLARE_API_TOKEN in Settings → Secrets and variables → Actions."
-            missing=1
-          fi
-          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error title=Missing repository secret::Add CLOUDFLARE_ACCOUNT_ID in Settings → Secrets and variables → Actions."
-            missing=1
-          fi
-          exit "$missing"
-
   field:
-    name: Field
+    name: Website and generated participation
     runs-on: ubuntu-latest
-    needs: [cloudflare-secrets]
-    if: always() && (github.event_name == 'pull_request' || needs.cloudflare-secrets.result == 'success')
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -56,48 +53,28 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
-      - name: Test Field worker
-        run: |
-          cd .atlas-publisher
-          npm install --no-audit --fund=false
-          npm test
-          node --check main-website-worker.js
-      - name: Deploy Field
-        if: github.event_name != 'pull_request'
-        working-directory: .atlas-publisher
-        run: npx wrangler deploy
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - run: npm --prefix .atlas-publisher test
+      - run: node scripts/verify-participation.mjs --report participation-validation.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: participation-validation
+          path: participation-validation.json
+          retention-days: 14
 
   calibration:
-    name: Calibration
+    name: Existing Calibration regression checks
     runs-on: ubuntu-latest
-    needs: [cloudflare-secrets]
-    if: always() && (github.event_name == 'pull_request' || needs.cloudflare-secrets.result == 'success')
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - name: Test Calibration worker
-        run: |
-          cd member
-          npm ci
-          npm test
-      - name: Deploy Calibration
-        if: github.event_name != 'pull_request'
-        working-directory: member
-        run: npx wrangler deploy
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - run: npm --prefix member test
 
   mcp:
-    name: MCP
+    name: Read-only MCP
     runs-on: ubuntu-latest
-    needs: [cloudflare-secrets]
-    if: always() && (github.event_name == 'pull_request' || needs.cloudflare-secrets.result == 'success')
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -106,15 +83,106 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
-      - name: Test MCP worker
-        run: |
-          cd reality-mechanics-mcp
-          npm ci
-          npm test
-      - name: Deploy MCP
-        if: github.event_name != 'pull_request'
-        working-directory: reality-mechanics-mcp
-        run: npx wrangler deploy
+      - run: npm --prefix reality-mechanics-mcp test
+
+  operations:
+    name: Read-only operational preflight
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - run: npm --prefix member ci
+      - run: npm --prefix .atlas-publisher run translate
+      - name: Verify production D1 and retrievable rollback versions without modifying either
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/verify-operations.mjs --report operational-artifacts/preflight.json
+      - run: node scripts/verify-participation.mjs --live --full --report operational-artifacts/public-before.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: operational-preflight
+          path: operational-artifacts/
+          retention-days: 14
+
+  publish-reviewed:
+    name: Publish the reviewed release
+    needs: [field, mcp, calibration, operations]
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy == true
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: reality-mechanics-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - name: Require the exact reviewed commit
+        env:
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+        run: |
+          test -n "$REVIEWED_COMMIT"
+          test "$REVIEWED_COMMIT" = "$(git rev-parse HEAD)"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - name: Install the existing pinned deployment toolchain
+        run: npm --prefix member ci
+      - name: Generate the reviewed translation
+        run: npm --prefix .atlas-publisher run translate
+      - name: Capture and verify the immediate rollback record
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/verify-operations.mjs --report operational-artifacts/before-publication.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: immediate-rollback
+          path: operational-artifacts/before-publication.json
+          retention-days: 14
+      - name: Publish existing Workers
+        id: publish
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          member/node_modules/.bin/wrangler deploy --config .atlas-publisher/wrangler.toml
+          member/node_modules/.bin/wrangler deploy --config reality-mechanics-mcp/wrangler.toml
+          member/node_modules/.bin/wrangler deploy --config member/wrangler.toml
+      - name: Verify the public canonical release after approved publication
+        id: verify
+        run: node scripts/verify-participation.mjs --live --full --require-current-delivery --report operational-artifacts/public-after.json
+      - name: Record the deployed Worker versions and recheck D1
+        id: record
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/verify-operations.mjs --report operational-artifacts/after-publication.json
+      - name: Restore recorded versions if publication or verification failed
+        id: recovery
+        if: failure() && (steps.publish.outcome == 'failure' || steps.verify.outcome == 'failure' || steps.record.outcome == 'failure')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/verify-operations.mjs --restore operational-artifacts/before-publication.json --report operational-artifacts/recovery.json
+      - name: Verify canonical access after recovery
+        if: failure() && steps.recovery.outcome == 'success'
+        run: node scripts/verify-participation.mjs --live --full --report operational-artifacts/public-recovered.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: publication-evidence
+          path: operational-artifacts/
+          retention-days: 14

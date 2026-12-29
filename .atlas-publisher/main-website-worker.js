@@ -1,5 +1,8 @@
+import { createCanonicalRenderer } from "./canonical-markdown.mjs";
 // main-website-worker.js
-// realitymechanics.nz — Field-only public surface
+// realitymechanics.nz — shared public participation surfaces
+import { writingPage, examplesPage, participationPage, oraclePage, feedbackPage } from './participation-pages.mjs';
+import { loadPublicWriting, WRITING_SOURCE } from './public-writing.mjs';
 
 import {
   CANONICAL_ENTRY_INDEX,
@@ -23,7 +26,6 @@ import {
 import {
   maturityBandFromComponents,
   readFieldConfig,
-  structureCarriesEntry,
 } from "../field-maturity.mjs";
 import { buildFieldBehaviourTrace, buildTraceIndex } from "./field-behaviour-trace.mjs";
 import { buildOrderTerminalAnnotation, orderTerminalForEntryId } from "./order-terminal.mjs";
@@ -143,6 +145,7 @@ function unavailableTranslation(error) {
 function isGeneratedAssetPath(pathname) {
   return pathname === "/manifest.json"
     || pathname === "/participation/search-index.json"
+    || pathname === "/participation/atlas-reader.js"
     || pathname === "/participation/atlas-source-format.md"
     || pathname.startsWith("/ai/current/");
 }
@@ -207,6 +210,14 @@ async function fieldAll(env, sql, params = []) {
   return (await fieldStmt(env, sql, params).all()).results || [];
 }
 
+async function optionalFieldHistory(env, sql, table) {
+  try { return {available:true,rows:await fieldAll(env,sql)}; }
+  catch(error) {
+    if(String(error?.message||error).includes('no such table: '+table)) return {available:false,rows:[]};
+    throw error;
+  }
+}
+
 function fieldRatioMode(mass, thresholds = {}) {
   const transitional = Number(thresholds.transitional_min_mass ?? thresholds.transitionalMinMass ?? 3);
   const continuous = Number(thresholds.continuous_min_mass ?? thresholds.continuousMinMass ?? 8);
@@ -220,13 +231,14 @@ function fieldRatioMode(mass, thresholds = {}) {
 export async function deriveFieldStatesPayload(env, now = new Date()) {
   if (!env.ATLAS_DB) throw new Error("db_unavailable");
 
-  const [entries, revisions, proposals, sourceIdentity, ratioModeThresholds] = await Promise.all([
+  const [entries, revisionHistory, proposalHistory, sourceIdentity, ratioModeThresholds] = await Promise.all([
     fieldAll(env, "SELECT id, title, entry_order, entry_register, determination, excerpt, plain_text, content, source_path, structure, NULL AS created, NULL AS updated FROM entries ORDER BY source_path, id"),
-    fieldAll(env, "SELECT entry_id, edit_class, actor, at FROM entry_revisions"),
-    fieldAll(env, "SELECT entry_id, status, light_count, shade_count, created_at, updated_at FROM proposals"),
+    optionalFieldHistory(env, "SELECT entry_id, edit_class, actor, at FROM entry_revisions", 'entry_revisions'),
+    optionalFieldHistory(env, "SELECT entry_id, status, light_count, shade_count, created_at, updated_at FROM proposals", 'proposals'),
     fieldAll(env, "SELECT value FROM atlas_metadata WHERE key = 'source_hash'"),
     readFieldConfig(env, "field_ratio_mode_thresholds", { transitional_min_mass: 3, continuous_min_mass: 8 }),
   ]);
+  const revisions=revisionHistory.rows, proposals=proposalHistory.rows;
 
   if (sourceIdentity[0]?.value !== CANONICAL_SOURCE_HASH) {
     throw new Error("generated_d1_identity_mismatch");
@@ -237,8 +249,8 @@ export async function deriveFieldStatesPayload(env, now = new Date()) {
   const structures = new Map(entries.map((entry) => [entry.id, fieldJson(entry.structure, {})]));
   for (const source of entries) {
     const structure = structures.get(source.id);
-    for (const target of entryIds) {
-      if (source.id !== target && structureCarriesEntry(structure, target)) {
+    for (const target of new Set([...(structure.holds||[]),...(structure.traces||[])])) {
+      if (source.id !== target && entryIds.has(target)) {
         carriersById.set(target, (carriersById.get(target) || 0) + 1);
       }
     }
@@ -341,6 +353,7 @@ export async function deriveFieldStatesPayload(env, now = new Date()) {
     contractVersion: 1,
     source: "d1-derived",
     sourceHash: CANONICAL_SOURCE_HASH,
+    historyMetadata: { revisionsAvailable:revisionHistory.available, proposalsAvailable:proposalHistory.available, note:'Optional visual history observations; not canonical statuses or determinations.' },
     generatedAt: now.toISOString(),
     excludes: ["weather", "clearance", "lightShadowPressure", "geodesicBending", "membraneEdge"],
     thresholds: {
@@ -739,6 +752,11 @@ export function fieldPage(options = {}) {
       body.mobile-observatory #sheet-relations { gap: 1.1rem 1.35rem; clear: both; }
       body.mobile-observatory .sheet-relation { min-height: 2.2rem; padding: 0.35rem 0; font-size: 0.94rem; }
     }
+    #access-row { max-width:min(44rem,calc(100vw - 2rem)); }
+    #access-row a { display:inline-flex; align-items:center; min-height:36px; font-size:0.7rem; color:#bac6d4; }
+    #access-row a:focus-visible, #enter-input:focus-visible, #motion-toggle:focus-visible, .sheet-relation:focus-visible { outline:2px solid #efb486; outline-offset:3px; }
+    body.mobile-observatory #access-row { overflow-x:auto; justify-content:flex-start; gap:0.65rem; }
+    body.mobile-observatory #access-row a { flex-shrink:0; font-size:0.66rem; letter-spacing:0.03em; color:#bac6d4; }
     @media (max-width: 900px) and (orientation: landscape) {
       body.mobile-observatory #term-sheet { max-height: min(68dvh, 480px); }
       body.mobile-observatory #enter-form { display: none; }
@@ -746,12 +764,14 @@ export function fieldPage(options = {}) {
   </style>
 </head>
 <body>
-<canvas id="field" aria-label="Woven field of Atlas terms. Carrying and tracing are drawn as threads; select a place to observe its structure."></canvas>
+<canvas id="field" aria-label="Woven field of Atlas terms. Carrying and tracing are drawn as threads; select a place to observe its structure."></canvas><noscript><p style="position:fixed;top:6rem;left:2rem;z-index:20;color:#d9d2c1">The interactive Observatory needs JavaScript. <a href="/atlas">Read the complete Atlas in the text reader</a>.</p></noscript>
 <div id="top"><div id="mode">Observatory</div></div>
 <nav id="access-row" aria-label="Reality Mechanics areas">
   <a href="/">Home</a>
   <a href="/atlas">Atlas</a>
   <a href="/field" aria-current="page">Observatory</a>
+  <a href="/writing">Writing</a>
+  <a href="/participate">Participate</a>
   <a href="https://calibration.realitymechanics.nz/">Pulse</a>
 </nav>
 <section id="observatory-landing" aria-label="Observatory orientation">
@@ -762,9 +782,10 @@ export function fieldPage(options = {}) {
     <a id="landing-atlas" href="/atlas">Browse the Atlas</a>
   </div>
 </section>
+<button type="button" id="motion-toggle" style="position:fixed;right:18px;top:62px;z-index:20;min-height:44px;padding:8px 12px;color:#e0d9ca;background:#101925;border:1px solid #8694a4;border-radius:4px">Pause motion</button>
 <form id="enter-form" role="search">
   <input id="enter-input" type="text" autocomplete="off" spellcheck="false" list="term-suggestions"
-    placeholder="Enter a term" aria-label="Enter a term" maxlength="200"/>
+    placeholder="Term or question — press Enter" aria-label="Enter a term or question" maxlength="200"/>
   <datalist id="term-suggestions"></datalist>
 </form>
 <div id="order-legend" aria-label="Dependency order and relation types"></div>
@@ -1670,6 +1691,7 @@ function enterOperation(id) {
   observeTerm(found, { deferRender: isMobileObservatory() });
   revealTermSheetForSelection(found);
   recordFieldMovement(previousFocusId, found);
+  requestFieldFrame();
   scheduleBehaviourTraceRefresh(true);
 }
 
@@ -1677,13 +1699,23 @@ function fieldLocation(id) {
   return '/field#' + encodeURIComponent(id);
 }
 
-function replaceFieldLocation(id) {
-  if (!id) return;
+let restoringFieldNavigation=false;
+function replaceFieldLocation(id, replace=false) {
+  if (!id || restoringFieldNavigation) return;
   const next = fieldLocation(id);
   if (location.pathname !== '/field' || location.hash !== '#' + encodeURIComponent(id)) {
-    history.replaceState({}, '', next);
+    history[replace ? 'replaceState' : 'pushState']({}, '', next);
   }
 }
+
+window.addEventListener('popstate', () => {
+  let id=''; try { id=decodeURIComponent(location.hash.slice(1)); } catch {}
+  restoringFieldNavigation=true;
+  if(id && allOps[id]) enterOperation(id);
+  else { homeMode=true;focusId=null;targetFocusId=null;selectedTermId=null;operations={};renderNeutralSheet();closeTermSheet(); }
+  restoringFieldNavigation=false;
+  requestFieldFrame();
+});
 
 function normalizeTerm(value) {
   return String(value || '').trim().toLowerCase().replace(/\\s+/g, ' ');
@@ -3243,15 +3275,30 @@ function draw() {
 }
 
 let last = performance.now();
+let motionPaused=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let fieldFrame=null;
+function requestFieldFrame() {
+  if(fieldFrame===null && !document.hidden) fieldFrame=requestAnimationFrame(loop);
+}
 function loop(now) {
+  fieldFrame=null;
+  if(document.hidden) return;
   const frameMs = now - last;
-  updateAdaptiveRenderQuality(frameMs);
-  const dt = Math.min(0.05, frameMs / 1000);
+  if(!motionPaused) updateAdaptiveRenderQuality(frameMs);
+  const dt = motionPaused ? 0 : Math.min(0.05, frameMs / 1000);
   last = now;
   try { step(dt); } catch (e) { console.error('[field] step error:', e); }
   try { draw(); } catch (e) { console.error('[field] draw error:', e); }
-  requestAnimationFrame(loop);
+  if(!motionPaused) requestFieldFrame();
 }
+const motionToggle=document.getElementById('motion-toggle');
+function labelMotion(){motionToggle.textContent=motionPaused?'Resume motion':'Pause motion';motionToggle.setAttribute('aria-pressed',String(motionPaused));}
+labelMotion();
+motionToggle.addEventListener('click',()=>{motionPaused=!motionPaused;labelMotion();requestFieldFrame();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden && fieldFrame!==null){cancelAnimationFrame(fieldFrame);fieldFrame=null;}else requestFieldFrame();});
+for(const event of ['click','pointermove','pointerup','wheel','keydown','input']) document.addEventListener(event,()=>{if(motionPaused)requestFieldFrame();},{passive:true});
+window.addEventListener('resize',requestFieldFrame);
+window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change',event=>{motionPaused=event.matches;labelMotion();requestFieldFrame();});
 
 const activePointers = new Map();
 let pinchStartDist = null, pinchStartScale = null;
@@ -3655,7 +3702,7 @@ initMobileTermDrawer();
 enterForm.addEventListener('submit', (event) => {
   event.preventDefault();
   const op = findTerm(enterInput.value);
-  if (!op) return;
+  if (!op) { location.href='/atlas?q='+encodeURIComponent(enterInput.value.trim().slice(0,200)); return; }
   enterInput.value = '';
   enterInput.blur();
   enterOperation(op.id);
@@ -3785,6 +3832,7 @@ async function bootstrap() {
       const orderCount = new Set(states.map((s) => String(s.order || '').toLowerCase()).filter(Boolean)).size;
       const version = payload.sourceHash ? 'atlas ' + payload.sourceHash.slice(7, 19) : 'atlas identity unavailable';
       fieldStatusEl.textContent = states.length + ' terms · ' + orderCount + ' orders · ' + version + ' · generated read-model';
+      if(payload.historyMetadata && (!payload.historyMetadata.revisionsAvailable || !payload.historyMetadata.proposalsAvailable)) fieldStatusEl.textContent += ' · visual history metadata unavailable';
     }
     Object.values(allOps).forEach((op) => { if (!op.profile) op.profile = computeProfile(op); });
   } catch(err) {
@@ -3823,7 +3871,7 @@ async function bootstrap() {
   recordFieldMovement(null, explicitTermId);
   dismissObservatoryLanding();
   observeTerm(explicitTermId, { deferRender: isMobileObservatory() });
-  replaceFieldLocation(explicitTermId);
+  replaceFieldLocation(explicitTermId, true);
   revealTermSheetForSelection(explicitTermId);
 
   if (mechanicsEnabled) {
@@ -3853,8 +3901,8 @@ if (landingObserveEl) {
 
 syncMobileObservatoryClass();
 resize();
-requestAnimationFrame(loop);
-bootstrap();
+requestFieldFrame();
+bootstrap().then(requestFieldFrame);
 </script>
 </body>
 </html>`;
@@ -3936,20 +3984,8 @@ function escapeDocumentHtml(value) {
 }
 
 function canonicalMarkdownHtml(markdown) {
-  const readable = String(markdown || "").replace(
-    /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|([^\]]+))?\]\]/g,
-    (_match, target, label) => label || target,
-  );
-  return readable.split(/\n{2,}/).filter(Boolean).map((block) => {
-    if (/^```/.test(block) && /```$/.test(block)) {
-      return `<pre><code>${escapeDocumentHtml(block.replace(/^```[^\n]*\n?/, "").replace(/\n?```$/, ""))}</code></pre>`;
-    }
-    const lines = block.split("\n");
-    if (lines.every((line) => /^-\s+/.test(line))) {
-      return `<ul>${lines.map((line) => `<li>${escapeDocumentHtml(line.replace(/^-\s+/, ""))}</li>`).join("")}</ul>`;
-    }
-    return `<p>${escapeDocumentHtml(block).replaceAll("\n", "<br/>")}</p>`;
-  }).join("\n");
+  const names=Object.entries(CANONICAL_ENTRY_INDEX).map(([id,entry])=>({id,...entry}));
+  return createCanonicalRenderer(names).markdown(markdown);
 }
 
 function theoryEntryHtml() {
@@ -4344,11 +4380,33 @@ export function submissionPage() {
 </html>`;
 }
 
-async function handleRequest(request, env) {
+async function handleRequest(request, env, context) {
   const url = new URL(request.url);
   const { pathname } = url;
   const legacyTarget = legacyRedirectFor(url);
   if (legacyTarget) return Response.redirect(legacyTarget, 308);
+
+  const participationPaths = new Set(['/writing','/examples','/participate','/mcp','/oracle','/feedback','/api/writing','/api/participation/health']);
+  if (participationPaths.has(pathname)) {
+    if (!['GET','HEAD'].includes(request.method)) return new Response('Read-only surface.', {status:405,headers:{Allow:'GET, HEAD'}});
+    if (pathname === '/api/participation/health') {
+      let parity=true;
+      try { await requireCurrentTranslation(env); } catch { parity=false; }
+      return withTranslationIdentity(Response.json({
+        parity,canonicalSourceHash:CANONICAL_SOURCE_HASH,translationHash:TRANSLATION_HASH,releaseIdentifier:RELEASE_IDENTIFIER,entryCount:Object.keys(CANONICAL_ENTRY_INDEX).length,
+        oracle:{available:false,reason:'No Oracle answer service is configured on this website.',directAtlas:'/atlas'},
+        writing:{source:WRITING_SOURCE,mode:'bounded-public-feed',freshMinutes:15,lastGoodMaximumDays:7},
+      },{status:parity?200:503,headers:JSON_HEADERS}));
+    }
+    if (pathname === '/api/writing' || pathname === '/writing') {
+      const writing=await loadPublicWriting({cache:globalThis.caches?.default,canonicalIndex:CANONICAL_ENTRY_INDEX,sourceHash:CANONICAL_SOURCE_HASH,context});
+      return withTranslationIdentity(pathname==='/api/writing'
+        ? Response.json(writing,{headers:{...JSON_HEADERS,'Cache-Control':'no-cache'}})
+        : new Response(writingPage(writing),{headers:HTML_HEADERS}));
+    }
+    const html=pathname==='/examples'?examplesPage():pathname==='/oracle'?oraclePage():pathname==='/feedback'?feedbackPage(url.searchParams.get('entry')||''):participationPage();
+    return withTranslationIdentity(new Response(html,{headers:HTML_HEADERS}));
+  }
 
   if (pathname === "/robots.txt")
     return new Response("User-agent: *\nAllow: /\n", { headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -4366,6 +4424,9 @@ async function handleRequest(request, env) {
     try {
       await requireCurrentTranslation(env);
     } catch (error) {
+      if(request.headers.get('accept')?.includes('text/html') && !pathname.startsWith('/api/') && !isGeneratedAssetPath(pathname)) {
+        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Atlas temporarily unavailable</title><main><h1>Atlas temporarily unavailable</h1><p>The current translation and read model could not be verified together. No substitute Atlas is being shown.</p><p><a href="/writing">Public writing</a> · <a href="/participate">Source and machine access guidance</a> · <a href="/feedback">Report this access difficulty</a></p></main></html>',{status:503,headers:HTML_HEADERS});
+      }
       return unavailableTranslation(error);
     }
   }
@@ -4405,7 +4466,14 @@ async function handleRequest(request, env) {
         headers: { "Content-Type": "text/plain; charset=utf-8" },
       }));
     }
-    return withTranslationIdentity(new Response(atlasPage(entryId), { headers: HTML_HEADERS }));
+    let initialEntry=null;
+    if(env?.ASSETS) {
+      const record=await env.ASSETS.fetch(new Request(new URL('/ai/current/entries/'+encodeURIComponent(entryId)+'.json',url)));
+      if(!record.ok) return new Response('The current canonical entry asset is unavailable.',{status:503,headers:HTML_HEADERS});
+      initialEntry=await record.json();
+      if(initialEntry.id!==entryId) return new Response('The canonical asset identifier does not match the requested entry.',{status:503,headers:HTML_HEADERS});
+    }
+    return withTranslationIdentity(new Response(atlasPage(entryId,initialEntry), { headers: HTML_HEADERS }));
   }
 
   if (pathname === "/provenance")
@@ -4430,7 +4498,8 @@ async function handleRequest(request, env) {
 }
 
 export default {
-  fetch(request, env) {
-    return handleRequest(request, env);
+  async fetch(request, env, context) {
+    const response=await handleRequest(request, env, context);
+    return request.method==='HEAD' ? new Response(null,{status:response.status,headers:response.headers}) : response;
   },
 };

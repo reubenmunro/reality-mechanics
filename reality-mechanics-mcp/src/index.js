@@ -1,3 +1,5 @@
+import { DISCOVERY_HINTS, createDiscoveryRuntime } from "../../participation-discovery.mjs";
+import { createDeclaredTraversal } from "../../participation-structure.mjs";
 /**
  * Reality Mechanics Atlas — MCP server backed by Cloudflare D1.
  *
@@ -27,11 +29,7 @@ const FIND_MAX = 100, FIND_DEFAULT = 25;
 const TRACE_MAX_DEPTH = 5, TRACE_MAX_NODES = 200;
 const GITHUB_REPO_URL = "https://github.com/reubenmunro/reality-mechanics";
 const GITHUB_BRANCH = "main";
-const SEARCH_STOP_WORDS = new Set([
-  "a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from",
-  "has", "in", "is", "it", "of", "on", "or", "that", "the", "this", "to",
-  "was", "were", "with",
-]);
+const discovery = createDiscoveryRuntime(DISCOVERY_HINTS);
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -116,23 +114,6 @@ function normalise(value) {
 function sourceScope(sourcePath) {
   const match = String(sourcePath || "").match(/\/(?:Fields|Domains)\/([^/]+)\//);
   return match?.[1] || null;
-}
-
-function searchTokens(query) {
-  const tokens = String(query || "").toLocaleLowerCase("en").match(/[\p{L}\p{N}]+/gu) || [];
-  const meaningful = tokens.filter((token) => token.length > 1 && !SEARCH_STOP_WORDS.has(token));
-  return [...new Set(meaningful.length ? meaningful : tokens.filter((token) => token.length > 1))];
-}
-
-function searchStem(token) {
-  if (token.endsWith("ied") && token.length > 4) return `${token.slice(0, -3)}y`;
-  if (token.endsWith("ing") && token.length > 5) return token.slice(0, -3);
-  if (token.endsWith("ed") && token.length > 4) return token.slice(0, -2);
-  return token;
-}
-
-function ftsExpression(query) {
-  return searchTokens(query).map((token) => `"${token.replaceAll('"', '""')}"*`).join(" OR ");
 }
 
 function entrySummary(row) {
@@ -374,21 +355,21 @@ async function callTool(name, args, env) {
     const invalidScopes = [...scopes].filter((value) => !scopeByNormal.has(value));
     if (invalidScopes.length) return { error: "invalid scope", invalid: invalidScopes, allowed: availableFilters.scope };
 
-    let rankById = null;
-    const expression = query ? ftsExpression(query) : "";
-    if (query && !expression) return { error: "query contains no searchable terms" };
-    if (expression) {
-      const hits = await dbAll(env,
-        `SELECT id, bm25(entries_fts, 0.0, 8.0, 4.0, 1.0) AS rank
-         FROM entries_fts WHERE entries_fts MATCH ? ORDER BY rank, id LIMIT 500`,
-        [expression]);
-      rankById = new Map(hits.map((hit) => [hit.id, Number(hit.rank) || 0]));
+    const plan=discovery.queryPlan(query);
+    if(query && !plan.tokens.length) return {error:"query contains no searchable terms"};
+    let rankById=null;
+    if(query) {
+      const expression=[...new Set([...plan.tokens,...plan.expanded])].map(term=>'"'+term.replaceAll('"','""')+'"*').join(' OR ');
+      const hits=await dbAll(env, `SELECT id, bm25(entries_fts, 0.0, 8.0, 4.0, 1.0) AS rank,
+        snippet(entries_fts, 3, '', '', '…', 32) AS matching_excerpt
+        FROM entries_fts WHERE entries_fts MATCH ? ORDER BY rank, id`, [expression]);
+      const hitById=new Map(hits.map(hit=>[hit.id,hit]));
+      const candidates=rows.filter(row=>hitById.has(row.id)).map(row=>({...row,plain_text:hitById.get(row.id).matching_excerpt||row.excerpt}));
+      const ranked=discovery.search(discovery.prepare(candidates),query,{fullTextRanks:hitById});
+      rankById=new Map(ranked.map((result,index)=>[result.entry.id,{...result,rank:index}]));
     }
 
     const exact = normalise(exactTitle);
-    const queryNormal = normalise(query);
-    const queryTerms = searchTokens(query);
-    const queryStems = queryTerms.map(searchStem);
     const filtered = rows.filter((row) => {
       const aliases = JSON.parse(row.aliases || "[]");
       if (rankById && !rankById.has(row.id)) return false;
@@ -403,26 +384,18 @@ async function callTool(name, args, env) {
       return true;
     });
 
-    filtered.sort((left, right) => {
-      if (rankById) {
-        const leftTitle = normalise(left.title);
-        const rightTitle = normalise(right.title);
-        const leftExact = leftTitle === queryNormal ? 0 : 1;
-        const rightExact = rightTitle === queryNormal ? 0 : 1;
-        if (leftExact !== rightExact) return leftExact - rightExact;
-        const leftStemExact = queryStems.includes(leftTitle) ? 0 : 1;
-        const rightStemExact = queryStems.includes(rightTitle) ? 0 : 1;
-        if (leftStemExact !== rightStemExact) return leftStemExact - rightStemExact;
-        const leftPrefix = [...queryTerms, ...queryStems].some((term) => leftTitle.startsWith(term)) ? 0 : 1;
-        const rightPrefix = [...queryTerms, ...queryStems].some((term) => rightTitle.startsWith(term)) ? 0 : 1;
-        if (leftPrefix !== rightPrefix) return leftPrefix - rightPrefix;
-        const rank = (rankById.get(left.id) || 0) - (rankById.get(right.id) || 0);
-        if (rank) return rank;
-      }
-      return left.source_path.localeCompare(right.source_path) || left.id.localeCompare(right.id);
+    filtered.sort((left, right) => rankById
+      ? rankById.get(left.id).rank - rankById.get(right.id).rank
+      : left.source_path.localeCompare(right.source_path) || left.id.localeCompare(right.id));
+    const entries = filtered.slice(offset, offset + limit).map(row => {
+      const summary = entrySummary(row);
+      const relevance = rankById?.get(row.id);
+      return relevance ? { ...summary, relevance: {
+        kind: "suggested-relevance", matchedTerms: relevance.matchedTerms,
+        vocabularyHints: relevance.hints, matchingExcerpt: relevance.excerpt,
+        note: "Retrieval evidence only; not a declared structural relation or participant determination.",
+      } } : summary;
     });
-
-    const entries = filtered.slice(offset, offset + limit).map(entrySummary);
 
     return {
       query: query || null,
@@ -500,101 +473,7 @@ async function callTool(name, args, env) {
       ...row,
       structure: row.structure ? JSON.parse(row.structure) : Object.fromEntries(RELATION_KEYS.map((relation) => [relation, []])),
     }]));
-    const start = entries.get(id);
-    if (!start) return { notFound: true, id };
-
-    const nodes = new Map([[id, {
-      id: start.id,
-      title: start.title,
-      publicUrl: start.public_url,
-      order: start.entry_order,
-      register: start.entry_register,
-      determination: start.determination,
-      kind: start.entry_type,
-      depth: 0,
-    }]]);
-    const queue = [{ id, depth: 0, path: [id] }];
-    const visitedAt = new Map([[id, 0]]);
-    const edges = [];
-    const edgeKeys = new Set();
-    let truncated = false;
-
-    const addEdge = (from, to, relation, traversed, nextDepth, path) => {
-      const key = `${from}\0${relation}\0${to}\0${traversed}`;
-      if (!edgeKeys.has(key)) {
-        edgeKeys.add(key);
-        edges.push({ from, to, relation, traversed, depth: nextDepth, path });
-      }
-    };
-
-    while (queue.length) {
-      const current = queue.shift();
-      if (current.depth >= depth) continue;
-      const currentEntry = entries.get(current.id);
-      const candidates = [];
-
-      if (direction === "outgoing" || direction === "both") {
-        for (const relation of relations) {
-          for (const target of currentEntry.structure[relation] || []) {
-            candidates.push({ next: target, from: current.id, to: target, relation, traversed: "outgoing" });
-          }
-        }
-      }
-      if (direction === "incoming" || direction === "both") {
-        for (const candidate of entries.values()) {
-          for (const relation of relations) {
-            if ((candidate.structure[relation] || []).includes(current.id)) {
-              candidates.push({ next: candidate.id, from: candidate.id, to: current.id, relation, traversed: "incoming" });
-            }
-          }
-        }
-      }
-
-      for (const candidate of candidates) {
-        const nextEntry = entries.get(candidate.next);
-        if (!nextEntry) {
-          addEdge(candidate.from, candidate.to, candidate.relation, candidate.traversed, current.depth + 1, [...current.path, candidate.next]);
-          continue;
-        }
-        if (!nodes.has(candidate.next) && nodes.size >= maxNodes) {
-          truncated = true;
-          continue;
-        }
-        const nextDepth = current.depth + 1;
-        const path = [...current.path, candidate.next];
-        addEdge(candidate.from, candidate.to, candidate.relation, candidate.traversed, nextDepth, path);
-        if (!nodes.has(candidate.next)) {
-          nodes.set(candidate.next, {
-            id: nextEntry.id,
-            title: nextEntry.title,
-            publicUrl: nextEntry.public_url,
-            order: nextEntry.entry_order,
-            register: nextEntry.entry_register,
-            determination: nextEntry.determination,
-            kind: nextEntry.entry_type,
-            depth: nextDepth,
-          });
-        }
-        if (!visitedAt.has(candidate.next) || nextDepth < visitedAt.get(candidate.next)) {
-          visitedAt.set(candidate.next, nextDepth);
-          queue.push({ id: candidate.next, depth: nextDepth, path });
-        }
-      }
-    }
-
-    return {
-      start: nodes.get(id),
-      relations,
-      direction,
-      depth,
-      maxNodes,
-      nodeCount: nodes.size,
-      edgeCount: edges.length,
-      truncated,
-      nodes: [...nodes.values()],
-      edges,
-      note: "Every edge is an authored Atlas declaration. No dependency direction, primitive status, groundedness, equivalence, or shared meaning is inferred.",
-    };
+    return createDeclaredTraversal(RELATION_KEYS).trace([...entries.values()], id, { relations, direction, depth, maxNodes });
   }
 
   // ── open_source_for_entry ──

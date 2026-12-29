@@ -6,6 +6,8 @@
   "scripts": {
     "translate": "ruby translate-atlas.rb && node build-public-translation.mjs",
     "test": "npm run translate && node --test --test-concurrency=1 test/*.test.mjs",
+    "verify:participation": "node ../scripts/verify-participation.mjs",
+    "preview": "npm run translate && node ../scripts/preview-participation.mjs",
     "sync:d1": "node sync-d1-from-repo.mjs",
     "verify:d1": "node verify-d1-from-repo.mjs"
   }
